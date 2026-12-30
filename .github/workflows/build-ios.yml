@@ -11,7 +11,7 @@ permissions:
 
 jobs:
   build:
-    runs-on: macos-15          # Xcode 16，支持 iOS 15+ 部署目标，自带 iphoneos SDK（arm64 真机）
+    runs-on: macos-14          # Xcode 16，支持 iOS 15+ 部署目标，自带 iphoneos SDK（arm64 真机）
     steps:
       - uses: actions/checkout@v4
 
