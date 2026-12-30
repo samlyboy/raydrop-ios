@@ -518,7 +518,8 @@ final class RDDiscovery {
 ///   · 状态只剩「port / busy / current」三个。
 final class RDReceiver {
     var onStatus: (String) -> Void = { _ in }
-    var onSaved: (String, String, String) -> Void = { _, _, _ in }       // 对端名, 文件名, 落盘路径(「下载」目录内)
+    /// 对端名, 文件名, 落盘路径；path == nil 表示媒体只存相册、未落「下载」
+    var onSaved: (String, String, String?) -> Void = { _, _, _ in }
     var onStart: (String, Int) -> Void = { _, _ in }                    // 对端名, 文件总数
     var onProgress: (Int, Int, Int64, Int64, Double) -> Void = { _, _, _, _, _ in }
     var onEnd: (Bool, String) -> Void = { _, _ in }
@@ -768,50 +769,68 @@ final class RDReceiver {
                     || RD.isVideoFile(name: finalName, mime: finalMime)
 
                 var ack: [String: Any] = ["ack": i]
-                // ★ 一律自动落盘到「下载」：先让文件真正归位（这一步不弹任何界面）
-                let dst = RD.downloadsURL(named: finalName)
-                var saved = false
-                do {
-                    try FileManager.default.moveItem(at: tmp, to: dst)
-                    saved = true
-                } catch {
-                    // 极端情况（跨卷等）退化为拷贝
-                    if (try? FileManager.default.copyItem(at: tmp, to: dst)) != nil {
-                        try? FileManager.default.removeItem(at: tmp)
-                        saved = true
-                    } else {
-                        saveFailed = true
-                        ack["err"] = "保存到「下载」失败：\(error.localizedDescription)"
-                        onStatus("保存失败：\(name)（\(error.localizedDescription)）")
-                    }
-                }
-                if saved && isMedia {
-                    // 图片/视频：额外存一份进系统「相册」（「下载」里那份保留，不移动不删除）。
-                    // 相册失败只提示、不中断——文件已在「下载」里，发送端显示成功是真实的。
+                // ★★ v73：图片/视频**只存系统相册**，不再往「文件」App 的 RayDrop/下载 写副本。
+                //   先把 tmp 直接交给相册（saveExisting 按文件头魔数判容器，与后缀无关）；
+                //   相册成功 → 删 tmp、不落「下载」；相册失败 → 落「下载」兜底，绝不丢文件。
+                if isMedia {
                     let res: (Bool, String) = await withCheckedContinuation { cont in
-                        RDMediaSaver.saveExisting(file: dst, name: finalName, mime: finalMime) { ok, err in
+                        RDMediaSaver.saveExisting(file: tmp, name: finalName, mime: finalMime) { ok, err in
                             cont.resume(returning: (ok, err))
                         }
                     }
                     if res.0 {
+                        try? FileManager.default.removeItem(at: tmp)
                         onStatus("已存相册：\(finalName)")
+                        onSaved(fromName, finalName, nil)
                     } else {
-                        // ★ 视频写相册失败是最容易被误认为"没收到"的：文件其实在「下载」里，
-                        //   但用户在相册里找不到。必须把原因连文件名一起报出来。
-                        let why = res.1.count > 200 ? String(res.1.prefix(200)) + "…" : res.1
-                        albumFailed.append("\(finalName)（\(why)）")
-                        onStatus("已存「下载」，但写入相册失败：\(finalName)（\(why)）")
+                        let dst = RD.downloadsURL(named: finalName)
+                        var saved = false
+                        do {
+                            try FileManager.default.moveItem(at: tmp, to: dst)
+                            saved = true
+                        } catch {
+                            if (try? FileManager.default.copyItem(at: tmp, to: dst)) != nil {
+                                try? FileManager.default.removeItem(at: tmp)
+                                saved = true
+                            }
+                        }
+                        if saved {
+                            let why = res.1.count > 200 ? String(res.1.prefix(200)) + "…" : res.1
+                            albumFailed.append("\(finalName)（\(why)）")
+                            onStatus("相册写入失败，已退化存「下载」：\(finalName)（\(why)）")
+                            onSaved(fromName, finalName, dst.path)
+                        } else {
+                            saveFailed = true
+                            ack["err"] = "保存失败：\(finalName)（写入相册失败，落盘也失败）"
+                            onStatus("保存失败：\(finalName)（\(res.1)）")
+                        }
                     }
+                } else {
+                    // 非媒体（文档/压缩包/安装包等）：照旧落盘到「下载」
+                    let dst = RD.downloadsURL(named: finalName)
+                    var saved = false
+                    do {
+                        try FileManager.default.moveItem(at: tmp, to: dst)
+                        saved = true
+                    } catch {
+                        if (try? FileManager.default.copyItem(at: tmp, to: dst)) != nil {
+                            try? FileManager.default.removeItem(at: tmp)
+                            saved = true
+                        } else {
+                            saveFailed = true
+                            ack["err"] = "保存到「下载」失败：\(error.localizedDescription)"
+                            onStatus("保存失败：\(name)（\(error.localizedDescription)）")
+                        }
+                    }
+                    if saved { onSaved(fromName, finalName, dst.path) }
                 }
-                if saved { onSaved(fromName, finalName, dst.path) }
                 RDWrite.line(s.conn, ack)   // 收完才放行下一个
             }
             _ = try? await s.readLine()   // done
             RDWrite.line(s.conn, ["ok": true, "bye": true])
             if !albumFailed.isEmpty {
-                // ★ 汇总：文件都在「下载」里（真收到了），只是没进相册。这句必须说清楚，
-                //   否则用户看到相册没有视频，会以为传输失败。
-                onStatus("接收完成：\(fromName)。\(albumFailed.count) 项已存「下载」但未进相册")
+                // ★ 汇总：这几项相册写入失败，已退化存「下载」兜底，文件没丢。
+                onStatus("接收完成：\(fromName)。\(albumFailed.count) 项未进相册，已存「下载」")
                 onAlbumNote(albumFailed.joined(separator: "；"))
             } else {
                 onStatus(saveFailed ? "接收结束（部分文件未保存）" : "接收完成：\(fromName)")

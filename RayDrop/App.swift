@@ -249,13 +249,13 @@ final class Engine: ObservableObject {
         // ★ 监听就绪（含被系统挂起后的自动重建）→ 立刻公告一轮，让对端马上刷新本机在线状态
         //   回调来自监听的串行队列，转回主线程再动 UI 状态
         receiver.onListening = { [weak self] p in DispatchQueue.main.async { self?.onReceiverReady(p) } }
-        // ★ 收到文件已经自动落盘到「下载」（无需手动确认），这里只更新界面记录
+        // ★ 收到文件自动归位（无需手动确认）：媒体只进相册，其它落「下载」
         receiver.onSaved = { [weak self] from, name, path in
             DispatchQueue.main.async {
                 guard let self = self else { return }
-                self.lastReceivedFile = URL(fileURLWithPath: path)
+                self.lastReceivedFile = path.map { URL(fileURLWithPath: $0) }
                 self.lastReceivedName = name
-                self.addEntry("\(from) → 本机  \(name)（已存「下载」）", Engine.cIn)
+                self.addEntry("\(from) → 本机  \(name)（\(path == nil ? "已存相册" : "已存「下载」")）", Engine.cIn)
             }
         }
         receiver.onText = { [weak self] from, text in
@@ -271,7 +271,7 @@ final class Engine: ObservableObject {
         receiver.onEnd = { [weak self] ok, msg in self?.endTx(ok: ok, msg: msg) }
         receiver.onAlbumNote = { [weak self] note in
             DispatchQueue.main.async {
-                self?.addLog("以下内容已存「下载」但未进相册（可在「文件」App 里找到）：\(note)")
+                self?.addLog("以下内容未能写入相册，已退化存「下载」（可在「文件」App 里找到）：\(note)")
             }
         }
         discovery.onDevice = { [weak self] o in self?.ingest(o) }
@@ -293,7 +293,7 @@ final class Engine: ObservableObject {
                 self?.endTx(ok: ok, msg: msg)
             }
         }
-        addLog("接收到的文件会自动存入「下载」文件夹（文件 App → 我的 iPhone → RayDrop锐传 → 下载），无需手动确认；图片/视频另存一份到相册。")
+        addLog("接收到的图片/视频只存入系统「相册」，不在「文件」App 留副本；其它文件自动存入「下载」文件夹（文件 App → 我的 iPhone → RayDrop锐传 → 下载），无需手动确认。")
         receiver.start(); discovery.start()
         // ★ v47.2：把「上次见过的对端」立刻塞进单播目标。
         //   冷启动时 devices 为空，若只靠广播，遇到路由器丢广播 / Wi-Fi 省电要等 10s 才出现设备。
@@ -1701,7 +1701,7 @@ struct ContentView: View {
     }
 
     /// 状态文字配色：**接收/发送「完成」= 绿色**；「失败 / 未完成 / 未进相册」= 橙色提醒；其余默认色。
-    /// 先判异常再判成功 —— 「接收完成：XX。3 项已存「下载」但未进相册」这种既成功又带缺陷的，
+    /// 先判异常再判成功 —— 「接收完成：XX。3 项未进相册，已存「下载」」这种既成功又带缺陷的，
     /// 必须显示成需要处理的样子，不能被绿色盖过去。
     private var statusColor: Color {
         let s = engine.status

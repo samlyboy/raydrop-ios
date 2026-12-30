@@ -91,7 +91,7 @@ enum RDMediaSaver {
         return RD.isVideoFile(name: name, mime: mime) ? "mov" : "jpg"
     }
 
-    /// 把「下载」里**已落盘**的文件额外存一份进相册（不移动、不删除、不改内容）。
+    /// 把收到的媒体文件写入系统相册（v73 起媒体只走相册、不落「下载」；按文件头魔数判容器）。
     static func saveExisting(file: URL, name: String, mime: String, completion: @escaping Done) {
         // ★★ v43 关键修复：媒体种类一律以**文件头魔数**为准，name/mime 只作兜底。
         //
@@ -115,8 +115,9 @@ enum RDMediaSaver {
             isImage = RD.isImageFile(name: name, mime: mime)
         }
         guard isVideo || isImage else {
-            // 非媒体文件（.pdf/.zip/.txt…）本来就不该进相册
-            completion(true, "")
+            // ★ v73：必须报 false —— 调用方（v73 起媒体只存相册）在 true 时会删临时文件，
+            //   这里若"假成功"会把真正非媒体的文件直接丢掉。报 false 让调用方落「下载」兜底。
+            completion(false, "文件不是图片或视频")
             return
         }
         // ★ 只许回调一次：调用方用 withCheckedContinuation 等这个结果，
